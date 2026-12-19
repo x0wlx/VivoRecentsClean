@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">最近任务精简</string>
+    <string name="xposed_description">隐藏 OriginOS 最近任务应用名下拉箭头与底部一键清除按钮（支持免重启热重载）</string>
+    <string name="section_title">最近任务界面</string>
+    <string name="section_desc">隐藏最近任务卡片应用名旁的下拉箭头及底部一键清除按钮。已适配新版 LSPosed 热重载，切换开关后下次进入最近任务即可即时生效，无需重启系统桌面。</string>
+    <string name="switch_hide_arrow">隐藏应用名下拉箭头</string>
+    <string name="switch_hide_clear_all">隐藏底部一键清除按钮</string>
+    <string name="module_note">说明：本模块仅作用于系统桌面 (com.bbk.launcher2) 动态加载的最近任务插件，分别 Hook TaskLabelView#mIsHideArrow 与 SingleLayoutModeBottomActions。</string>
+    <string name="status_inactive">提示：未检测到 LSPosed 共享配置权限，请先在 LSPosed 中启用本模块并勾选「系统桌面」，然后重启桌面一次。</string>
+</resources>

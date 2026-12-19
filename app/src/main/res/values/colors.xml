@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="surface_bg">#F3F2F8</color>
+    <color name="divider">#E0DFE6</color>
+    <color name="text_primary">#1A1A1A</color>
+    <color name="text_secondary">#6E6D75</color>
+    <color name="text_warning">#B34A4A</color>
+    <color name="accent_indigo">#4A558F</color>
+    <color name="accent_indigo_track">#C5C8E0</color>
+    <color name="switch_thumb_off">#ECEBF2</color>
+    <color name="switch_track_off">#D5D4DF</color>
+</resources>
