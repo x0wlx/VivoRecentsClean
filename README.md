@@ -6,6 +6,9 @@
 2. **隐藏底部一键清除按钮**：Hook `com.vivo.recents.actions.SingleLayoutModeBottomActions` 的构造、`setActionsVisibility`、`show`、`getAnimation`。
 3. **新版 LSPosed 热重载**：启用 `xposedsharedprefs=true`（`xposedminversion=93`）与 `XSharedPreferences` 实时重载，在模块界面切换开关后下次进入最近任务即时生效，无需重启桌面。
 
+
+> **兼容性说明**：本模块仅在 OriginOS 15 版本的系统桌面上测试过，其他版本（包括更高/更低的系统版本与桌面版本）不保证能用，Hook 点可能随系统更新失效。
+
 ## 使用 GitHub Actions 自动编译
 
 将本目录全部文件推送到 GitHub 仓库后，GitHub Actions（`.github/workflows/build.yml`）会自动使用 Gradle 8.10.2 + JDK 17 构建，并在 **Actions -> Artifacts** 中产出可直接安装的 `VivoRecentsClean-release` APK。
