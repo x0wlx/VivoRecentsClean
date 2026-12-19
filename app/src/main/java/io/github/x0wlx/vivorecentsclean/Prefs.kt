@@ -1,4 +1,4 @@
-package com.vivorecents.clean
+package io.github.x0wlx.vivorecentsclean
 
 import android.annotation.SuppressLint
 import android.content.Context
