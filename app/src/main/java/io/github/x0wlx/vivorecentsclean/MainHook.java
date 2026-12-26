@@ -6,228 +6,213 @@ import android.graphics.Canvas;
 import android.util.AttributeSet;
 import android.view.View;
 
-import de.robv.android.xposed.IXposedHookLoadPackage;
-import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XSharedPreferences;
-import de.robv.android.xposed.XposedBridge;
-import de.robv.android.xposed.XposedHelpers;
-import de.robv.android.xposed.callbacks.XC_LoadPackage;
+import java.io.File;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.List;
 
-public class MainHook implements IXposedHookLoadPackage {
+import io.github.libxposed.api.XposedInterface;
+import io.github.libxposed.api.XposedModule;
 
-    private static final String TAG = "[VivoRecentsClean]";
+/**
+ * libxposed API 102 entry. Scope: com.bbk.launcher2.
+ * Switches are read from the module app's world-readable shared_prefs XML,
+ * re-parsed when the file changes, so toggles apply without restarting.
+ */
+public final class MainHook extends XposedModule {
+
     private static final String TARGET_PACKAGE = "com.bbk.launcher2";
+    private static final File PREFS_FILE = new File(
+            "/data/user/0/io.github.x0wlx.vivorecentsclean/shared_prefs/"
+                    + Prefs.PREFS_NAME + ".xml");
 
     private volatile ClassLoader hookedPluginCl;
-    private volatile XSharedPreferences xPrefs;
+    private volatile long prefsMtime = -1;
+    private volatile boolean hideArrow = Prefs.DEFAULT_HIDE_ARROW;
+    private volatile boolean hideClearAll = Prefs.DEFAULT_HIDE_CLEAR_ALL;
 
-    private XSharedPreferences getPrefs() {
-        XSharedPreferences prefs = xPrefs;
-        if (prefs == null) {
-            synchronized (this) {
-                prefs = xPrefs;
-                if (prefs == null) {
-                    prefs = new XSharedPreferences(BuildConfig.APPLICATION_ID, Prefs.PREFS_NAME);
-                    prefs.makeWorldReadable();
-                    xPrefs = prefs;
-                }
-            }
+    private void refreshPrefs() {
+        long mtime = PREFS_FILE.lastModified();
+        if (mtime == prefsMtime) return;
+        prefsMtime = mtime;
+        try {
+            String xml = new String(Files.readAllBytes(PREFS_FILE.toPath()), StandardCharsets.UTF_8);
+            hideArrow = parseBoolean(xml, Prefs.KEY_HIDE_ARROW, Prefs.DEFAULT_HIDE_ARROW);
+            hideClearAll = parseBoolean(xml, Prefs.KEY_HIDE_CLEAR_ALL, Prefs.DEFAULT_HIDE_CLEAR_ALL);
+        } catch (Throwable ignored) {
         }
-        return prefs;
+    }
+
+    private static boolean parseBoolean(String xml, String key, boolean fallback) {
+        int i = xml.indexOf("name=\"" + key + "\"");
+        if (i < 0) return fallback;
+        int v = xml.indexOf("value=\"", i);
+        if (v < 0) return fallback;
+        return xml.startsWith("true", v + 7);
     }
 
     private boolean isHideArrowEnabled() {
-        XSharedPreferences prefs = getPrefs();
-        if (prefs.hasFileChanged()) {
-            prefs.reload();
-        }
-        return prefs.getBoolean(Prefs.KEY_HIDE_ARROW, Prefs.DEFAULT_HIDE_ARROW);
+        refreshPrefs();
+        return hideArrow;
     }
 
     private boolean isHideClearAllEnabled() {
-        XSharedPreferences prefs = getPrefs();
-        if (prefs.hasFileChanged()) {
-            prefs.reload();
-        }
-        return prefs.getBoolean(Prefs.KEY_HIDE_CLEAR_ALL, Prefs.DEFAULT_HIDE_CLEAR_ALL);
+        refreshPrefs();
+        return hideClearAll;
     }
 
     @Override
-    public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
-        if (!TARGET_PACKAGE.equals(lpparam.packageName)) return;
-
-        Class<?> hubClass = XposedHelpers.findClassIfExists(
+    public void onPackageReady(PackageReadyParam param) {
+        if (!TARGET_PACKAGE.equals(param.getPackageName())) return;
+        Class<?> hubClass = findClass(
                 "com.android.quickstep.recents.plugin.RecentsPluginHub",
-                lpparam.classLoader
-        );
-        if (hubClass == null) {
-            XposedBridge.log(TAG + " RecentsPluginHub not found");
-            return;
+                param.getClassLoader());
+        if (hubClass == null) return;
+        for (Method m : hubClass.getDeclaredMethods()) {
+            if (!m.getName().equals("onPluginLoaded")) continue;
+            hook(m).intercept(chain -> {
+                Object result = chain.proceed();
+                List<Object> args = chain.getArgs();
+                if (!args.isEmpty() && args.get(0) != null) {
+                    ClassLoader pluginCl = args.get(0).getClass().getClassLoader();
+                    if (pluginCl != null && pluginCl != hookedPluginCl) {
+                        hookedPluginCl = pluginCl;
+                        hookTaskLabelArrow(pluginCl);
+                        hookClearAllButton(pluginCl);
+                    }
+                }
+                return result;
+            });
         }
-
-        // 拦截插件加载，获取动态加载的 com.vivo.recents 独立 ClassLoader
-        XposedBridge.hookAllMethods(hubClass, "onPluginLoaded", new XC_MethodHook() {
-            @Override
-            protected void afterHookedMethod(MethodHookParam param) {
-                if (param.args == null || param.args.length == 0 || param.args[0] == null) return;
-                ClassLoader pluginCl = param.args[0].getClass().getClassLoader();
-                if (pluginCl == null || pluginCl == hookedPluginCl) return;
-                hookedPluginCl = pluginCl;
-
-                XposedBridge.log(TAG + " Plugin loaded, installing hooks on " + pluginCl);
-                hookTaskLabelArrow(pluginCl);
-                hookClearAllButton(pluginCl);
-            }
-        });
     }
 
-    /**
-     * 需求 1：隐藏 TaskLabelView 下拉箭头（支持免重启热重载）
-     * 目标：com.vivo.recents.views.TaskLabelView#mIsHideArrow / hideArrow(boolean)
-     */
     private void hookTaskLabelArrow(ClassLoader pluginCl) {
-        Class<?> labelClass = XposedHelpers.findClassIfExists(
-                "com.vivo.recents.views.TaskLabelView",
-                pluginCl
-        );
-        if (labelClass == null) {
-            XposedBridge.log(TAG + " TaskLabelView not found");
-            return;
+        Class<?> labelClass = findClass("com.vivo.recents.views.TaskLabelView", pluginCl);
+        if (labelClass == null) return;
+        try {
+            Constructor<?> ctor = labelClass.getDeclaredConstructor(Context.class, AttributeSet.class);
+            hook(ctor).intercept(chain -> {
+                Object result = chain.proceed();
+                if (isHideArrowEnabled()) {
+                    setBooleanField(chain.getThisObject(), "mIsHideArrow", true);
+                }
+                return result;
+            });
+        } catch (Throwable ignored) {
         }
-
-        XposedHelpers.findAndHookConstructor(
-                labelClass,
-                Context.class,
-                AttributeSet.class,
-                new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (isHideArrowEnabled()) {
-                            XposedHelpers.setBooleanField(param.thisObject, "mIsHideArrow", true);
-                        }
-                    }
-                }
-        );
-
-        XposedHelpers.findAndHookMethod(
-                labelClass,
-                "hideArrow",
-                boolean.class,
-                new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (isHideArrowEnabled()) {
-                            param.args[0] = true;
-                        }
-                    }
-                }
-        );
-
-        // 热重载同步：绘制前实时读取开关状态，切换开关后下次进入最近任务立即生效
-        XposedHelpers.findAndHookMethod(
-                labelClass,
-                "onDraw",
-                Canvas.class,
-                new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        boolean wantHide = isHideArrowEnabled();
-                        boolean current = XposedHelpers.getBooleanField(param.thisObject, "mIsHideArrow");
-                        if (current != wantHide) {
-                            XposedHelpers.setBooleanField(param.thisObject, "mIsHideArrow", wantHide);
-                        }
-                    }
-                }
-        );
+        hookMethod(labelClass, "hideArrow", boolean.class, chain -> {
+            if (isHideArrowEnabled()) {
+                return chain.proceed(new Object[]{true});
+            }
+            return chain.proceed();
+        });
+        hookMethod(labelClass, "onDraw", Canvas.class, chain -> {
+            boolean wantHide = isHideArrowEnabled();
+            Object self = chain.getThisObject();
+            if (getBooleanField(self, "mIsHideArrow") != wantHide) {
+                setBooleanField(self, "mIsHideArrow", wantHide);
+            }
+            return chain.proceed();
+        });
     }
 
-    /**
-     * 需求 2：隐藏底部一键清除按钮（支持免重启热重载）
-     * 目标：com.vivo.recents.actions.SingleLayoutModeBottomActions
-     */
     private void hookClearAllButton(ClassLoader pluginCl) {
-        Class<?> actionsClass = XposedHelpers.findClassIfExists(
-                "com.vivo.recents.actions.SingleLayoutModeBottomActions",
-                pluginCl
-        );
-        if (actionsClass == null) {
-            XposedBridge.log(TAG + " SingleLayoutModeBottomActions not found");
-            return;
-        }
-
-        XposedBridge.hookAllConstructors(actionsClass, new XC_MethodHook() {
-            @Override
-            protected void afterHookedMethod(MethodHookParam param) {
+        Class<?> actionsClass = findClass(
+                "com.vivo.recents.actions.SingleLayoutModeBottomActions", pluginCl);
+        if (actionsClass == null) return;
+        for (Constructor<?> ctor : actionsClass.getDeclaredConstructors()) {
+            hook(ctor).intercept(chain -> {
+                Object result = chain.proceed();
                 if (isHideClearAllEnabled()) {
-                    setContainerHidden(param.thisObject, true);
+                    setContainerHidden(chain.getThisObject(), true);
                 }
+                return result;
+            });
+        }
+        XposedInterface.Hooker visibilityHooker = chain -> {
+            if (isHideClearAllEnabled()) {
+                setContainerHidden(chain.getThisObject(), true);
+                return null;
             }
+            setContainerHidden(chain.getThisObject(), false);
+            return chain.proceed();
+        };
+        hookMethod(actionsClass, "setActionsVisibility", boolean.class, visibilityHooker);
+        hookMethod(actionsClass, "show", boolean.class, visibilityHooker);
+        hookMethod(actionsClass, "getAnimation", boolean.class, chain -> {
+            boolean show = (Boolean) chain.getArgs().get(0);
+            if (show && isHideClearAllEnabled()) {
+                setContainerHidden(chain.getThisObject(), true);
+                AnimatorSet empty = new AnimatorSet();
+                empty.setDuration(0);
+                return empty;
+            }
+            if (show) setContainerHidden(chain.getThisObject(), false);
+            return chain.proceed();
         });
+    }
 
-        XposedHelpers.findAndHookMethod(
-                actionsClass,
-                "setActionsVisibility",
-                boolean.class,
-                new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (isHideClearAllEnabled()) {
-                            setContainerHidden(param.thisObject, true);
-                            param.setResult(null);
-                        } else {
-                            setContainerHidden(param.thisObject, false);
-                        }
-                    }
-                }
-        );
+    private void hookMethod(Class<?> clazz, String name, Class<?> paramType,
+                            XposedInterface.Hooker hooker) {
+        try {
+            Method m = clazz.getDeclaredMethod(name, paramType);
+            hook(m).intercept(hooker);
+        } catch (Throwable ignored) {
+        }
+    }
 
-        XposedHelpers.findAndHookMethod(
-                actionsClass,
-                "show",
-                boolean.class,
-                new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        if (isHideClearAllEnabled()) {
-                            setContainerHidden(param.thisObject, true);
-                            param.setResult(null);
-                        } else {
-                            setContainerHidden(param.thisObject, false);
-                        }
-                    }
-                }
-        );
+    private static Class<?> findClass(String name, ClassLoader cl) {
+        try {
+            return Class.forName(name, false, cl);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
 
-        XposedHelpers.findAndHookMethod(
-                actionsClass,
-                "getAnimation",
-                boolean.class,
-                new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        boolean show = (Boolean) param.args[0];
-                        if (show && isHideClearAllEnabled()) {
-                            setContainerHidden(param.thisObject, true);
-                            AnimatorSet empty = new AnimatorSet();
-                            empty.setDuration(0);
-                            param.setResult(empty);
-                        } else if (show) {
-                            setContainerHidden(param.thisObject, false);
-                        }
-                    }
-                }
-        );
+    private static Field findField(Object obj, String name) throws Exception {
+        Class<?> c = obj.getClass();
+        while (c != null) {
+            try {
+                Field f = c.getDeclaredField(name);
+                f.setAccessible(true);
+                return f;
+            } catch (NoSuchFieldException e) {
+                c = c.getSuperclass();
+            }
+        }
+        throw new NoSuchFieldException(name);
+    }
+
+    private static boolean getBooleanField(Object obj, String name) {
+        try {
+            return findField(obj, name).getBoolean(obj);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static void setBooleanField(Object obj, String name, boolean value) {
+        try {
+            findField(obj, name).setBoolean(obj, value);
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void setContainerHidden(Object instance, boolean hidden) {
-        Object obj = XposedHelpers.getObjectField(instance, "mLayoutContainer");
-        if (!(obj instanceof View)) return;
-        View container = (View) obj;
-        if (hidden) {
-            container.setVisibility(View.GONE);
-            container.setClickable(false);
-        } else {
-            container.setClickable(true);
+        try {
+            Object obj = findField(instance, "mLayoutContainer").get(instance);
+            if (!(obj instanceof View)) return;
+            View container = (View) obj;
+            if (hidden) {
+                container.setVisibility(View.GONE);
+                container.setClickable(false);
+            } else {
+                container.setClickable(true);
+            }
+        } catch (Throwable ignored) {
         }
     }
 }
