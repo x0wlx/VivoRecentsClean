@@ -29,7 +29,15 @@ jobs:
         with:
           gradle-version: 8.10.2
 
+      - name: Decode signing keystore
+        env:
+          SIGNING_KEYSTORE_B64: ${{ secrets.SIGNING_KEYSTORE_B64 }}
+        run: echo "$SIGNING_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/signing.p12"
+
       - name: Build Release APK
+        env:
+          SIGNING_KEYSTORE_PATH: ${{ runner.temp }}/signing.p12
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
         run: gradle assembleRelease --stacktrace
 
       - name: Upload APK artifact

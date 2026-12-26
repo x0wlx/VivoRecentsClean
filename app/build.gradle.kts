@@ -10,8 +10,21 @@ android {
         applicationId = "io.github.x0wlx.vivorecentsclean"
         minSdk = 33
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.0.3"
+        versionCode = 5
+        versionName = "1.0.4"
+    }
+
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("SIGNING_KEYSTORE_PATH")
+            if (ksPath != null) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("SIGNING_STORE_PASSWORD")
+                keyAlias = "vivorecentsclean"
+                keyPassword = System.getenv("SIGNING_STORE_PASSWORD")
+                storeType = "PKCS12"
+            }
+        }
     }
 
     buildTypes {
@@ -23,7 +36,7 @@ android {
                 "proguard-rules.pro"
             )
             // 使用默认 debug 签名，方便 GitHub Actions 构建后直接安装
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 
